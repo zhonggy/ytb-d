@@ -98,6 +98,7 @@ pub fn run() {
             commands::expand_playlist,
             commands::fetch_channel,
             commands::enqueue_downloads,
+            commands::enqueue_downloads_batch,
             commands::list_tasks,
             commands::subscribe_tasks,
             commands::cancel_task,

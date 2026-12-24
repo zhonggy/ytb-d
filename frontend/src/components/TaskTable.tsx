@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { api } from "../services/api";
 import { normalizeError, useAppStore } from "../stores/appStore";
 import { Icon } from "./Icon";
@@ -33,14 +33,21 @@ const statusRank: Record<string, number> = {
 };
 
 export function TaskTable() {
-  const tasks = Object.values(useAppStore((state) => state.tasks))
-    .sort((a, b) => {
-      const rankDiff = (statusRank[a.status] ?? 99) - (statusRank[b.status] ?? 99);
-      return rankDiff !== 0 ? rankDiff : b.createdAt.localeCompare(a.createdAt);
-    });
+  const taskMap = useAppStore((state) => state.tasks);
+  const tasks = useMemo(
+    () =>
+      Object.values(taskMap).sort((a, b) => {
+        const rankDiff = (statusRank[a.status] ?? 99) - (statusRank[b.status] ?? 99);
+        return rankDiff !== 0 ? rankDiff : b.createdAt.localeCompare(a.createdAt);
+      }),
+    [taskMap],
+  );
   const apply = useAppStore((state) => state.applyTaskEvent);
   const queuePaused = useAppStore((state) => state.queuePaused);
-  const activeTasks = tasks.filter((task) => activeStatuses.includes(task.status));
+  const activeTasks = useMemo(
+    () => tasks.filter((task) => activeStatuses.includes(task.status)),
+    [tasks],
+  );
   const [actionError, setActionError] = useState("");
 
   if (!tasks.length) {

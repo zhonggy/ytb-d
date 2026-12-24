@@ -121,26 +121,12 @@ pub async fn validate_cookie_online(state: &AppState) -> AppResult<CookieStatus>
     }
 }
 
-pub async fn enqueue(
-    state: AppState,
-    request: DownloadRequest,
-    on_event: Channel<TaskEvent>,
-) -> AppResult<Vec<Uuid>> {
-    if request.urls.is_empty() {
-        return Err(AppError::user("empty_urls", "请至少输入一个视频链接"));
-    }
-    let output = Path::new(&request.output_dir);
-    if !output.is_dir() {
-        return Err(AppError::user("invalid_output_dir", "下载目录不存在"));
-    }
-    for url in &request.urls {
-        validate_url(url)?;
-    }
-
-    let mut ids = Vec::with_capacity(request.urls.len());
+fn build_records(request: DownloadRequest, ids: &mut Vec<Uuid>) -> Vec<TaskRecord> {
+    let mut records = Vec::with_capacity(request.urls.len());
     for url in request.urls {
         let id = Uuid::new_v4();
-        let record = TaskRecord {
+        ids.push(id);
+        records.push(TaskRecord {
             public: DownloadTask {
                 id,
                 url,
@@ -157,14 +143,51 @@ pub async fn enqueue(
             },
             use_cookie: request.use_cookie,
             proxy_url: request.proxy_url.clone(),
-        };
-        state.insert_task(record.clone(), on_event.clone()).await;
-        let _ = on_event.send(TaskEvent::Snapshot(record.public.clone()));
+        });
+    }
+    records
+}
+
+pub async fn enqueue(
+    state: AppState,
+    request: DownloadRequest,
+    on_event: Channel<TaskEvent>,
+) -> AppResult<Vec<Uuid>> {
+    enqueue_many(state, vec![request], on_event).await
+}
+
+pub async fn enqueue_many(
+    state: AppState,
+    requests: Vec<DownloadRequest>,
+    on_event: Channel<TaskEvent>,
+) -> AppResult<Vec<Uuid>> {
+    if requests.is_empty() {
+        return Err(AppError::user("empty_urls", "请至少输入一个视频链接"));
+    }
+    let mut ids = Vec::new();
+    let mut records = Vec::new();
+    for request in requests {
+        if request.urls.is_empty() {
+            return Err(AppError::user("empty_urls", "请至少输入一个视频链接"));
+        }
+        let output = Path::new(&request.output_dir);
+        if !output.is_dir() {
+            return Err(AppError::user("invalid_output_dir", "下载目录不存在"));
+        }
+        for url in &request.urls {
+            validate_url(url)?;
+        }
+        records.extend(build_records(request, &mut ids));
+    }
+
+    // 一次性写入并合并通知，避免上千条任务逐条落盘与逐条推送
+    state.insert_tasks(records.clone(), on_event.clone()).await;
+    for record in &records {
         let task_state = state.clone();
+        let id = record.public.id;
         tokio::spawn(async move {
             run_task(task_state, id).await;
         });
-        ids.push(id);
     }
     Ok(ids)
 }

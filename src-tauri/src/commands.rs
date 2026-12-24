@@ -54,6 +54,15 @@ pub async fn enqueue_downloads(
 }
 
 #[tauri::command]
+pub async fn enqueue_downloads_batch(
+    state: State<'_, AppState>,
+    requests: Vec<DownloadRequest>,
+    on_event: Channel<TaskEvent>,
+) -> AppResult<Vec<Uuid>> {
+    downloader::enqueue_many(state.inner().clone(), requests, on_event).await
+}
+
+#[tauri::command]
 pub async fn subscribe_tasks(state: State<'_, AppState>, on_event: Channel<TaskEvent>) -> AppResult<()> {
     state.subscribe(on_event).await;
     Ok(())

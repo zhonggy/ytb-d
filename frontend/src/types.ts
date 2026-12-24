@@ -64,6 +64,7 @@ export interface DownloadTask {
 
 export type TaskEvent =
   | { event: "snapshot"; data: DownloadTask }
+  | { event: "tasks"; data: DownloadTask[] }
   | { event: "queuePaused"; data: { paused: boolean } };
 
 export interface RuntimeTool {

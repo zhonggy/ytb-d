@@ -32,6 +32,9 @@ interface AppState {
   toggleTheme: () => void;
 }
 
+const pendingSnapshots = new Map<string, DownloadTask>();
+let snapshotScheduled = false;
+
 export const useAppStore = create<AppState>((set, get) => ({
   settings: defaultSettings,
   tasks: {},
@@ -59,11 +62,27 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ runtime });
   },
   applyTaskEvent: (event) => {
-    if (event.event === "snapshot") {
-      set({ tasks: { ...get().tasks, [event.data.id]: event.data } });
-    } else {
-      set({ queuePaused: event.data.paused });
+    if (event.event === "tasks") {
+      pendingSnapshots.clear();
+      set({ tasks: Object.fromEntries(event.data.map((task) => [task.id, task])) });
+      return;
     }
+    if (event.event === "snapshot") {
+      // 合并同一帧内的多条快照，避免上千条任务时反复复制整个对象
+      pendingSnapshots.set(event.data.id, event.data);
+      if (!snapshotScheduled) {
+        snapshotScheduled = true;
+        queueMicrotask(() => {
+          snapshotScheduled = false;
+          const batch = new Map(pendingSnapshots);
+          pendingSnapshots.clear();
+          if (!batch.size) return;
+          set({ tasks: { ...get().tasks, ...Object.fromEntries(batch) } });
+        });
+      }
+      return;
+    }
+    set({ queuePaused: event.data.paused });
   },
   saveSettings: async (settings) => {
     const saved = await api.saveSettings(settings);

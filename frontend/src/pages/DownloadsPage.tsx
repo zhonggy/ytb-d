@@ -24,15 +24,16 @@ export function DownloadsPage() {
     if (!settings.outputDir || !drafts.length) return;
     setStarting(true); setError("");
     try {
-      for (const draft of drafts) {
-        await api.enqueueDownloads({
+      await api.enqueueDownloadsBatch(
+        drafts.map((draft) => ({
           urls: [draft.video.url],
           outputDir: settings.outputDir,
           formatId: combinedFormat(draft),
           useCookie: draft.useCookie,
           proxyUrl: settings.proxyEnabled && settings.proxyUrl ? settings.proxyUrl : undefined,
-        }, applyTaskEvent);
-      }
+        })),
+        applyTaskEvent,
+      );
       clearDrafts();
     } catch (reason) {
       setError(normalizeError(reason));

@@ -34,6 +34,14 @@ export const api = {
     channel.onmessage = onEvent;
     return invoke<string[]>("enqueue_downloads", { request, onEvent: channel });
   },
+  enqueueDownloadsBatch: async (
+    requests: DownloadRequest[],
+    onEvent: (event: TaskEvent) => void,
+  ) => {
+    const channel = new Channel<TaskEvent>();
+    channel.onmessage = onEvent;
+    return invoke<string[]>("enqueue_downloads_batch", { requests, onEvent: channel });
+  },
   cancelTask: (id: string) => invoke<void>("cancel_task", { id }),
   retryTask: (id: string) => invoke<void>("retry_task", { id }),
   resolveTaskConflict: (id: string, action: "overwrite" | "skip" | "skipAll") =>

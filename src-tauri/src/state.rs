@@ -32,8 +32,15 @@ struct Inner {
     pub semaphore: RwLock<Arc<Semaphore>>,
     pub events: Mutex<Option<Channel<TaskEvent>>>,
     pub last_persist: Mutex<Instant>,
+    pub persist_lock: Mutex<()>,
     pub conflict_actions: Mutex<HashMap<Uuid, ConflictAction>>,
     pub skip_existing: AtomicBool,
+    /// 任务版本号，每次增删改变化，用于合并前端通知
+    pub tasks_version: std::sync::atomic::AtomicU64,
+    /// 是否有待发送的通知，以及通知发送任务是否已启动
+    pub notify_pending: AtomicBool,
+    pub notify_running: AtomicBool,
+    pub persisted_version: std::sync::atomic::AtomicU64,
 }
 
 impl AppState {
@@ -58,8 +65,13 @@ impl AppState {
                 semaphore: RwLock::new(Arc::new(Semaphore::new(max))),
                 events: Mutex::new(None),
                 last_persist: Mutex::new(Instant::now() - Duration::from_secs(10)),
+                persist_lock: Mutex::new(()),
                 conflict_actions: Mutex::new(HashMap::new()),
                 skip_existing: AtomicBool::new(false),
+                tasks_version: std::sync::atomic::AtomicU64::new(0),
+                notify_pending: AtomicBool::new(false),
+                notify_running: AtomicBool::new(false),
+                persisted_version: std::sync::atomic::AtomicU64::new(0),
             }),
         })
     }
@@ -124,6 +136,16 @@ impl AppState {
     }
 
     async fn persist_tasks(&self) {
+        self.schedule_notify();
+        let _guard = self.inner.persist_lock.lock().await;
+        let version = self
+            .inner
+            .tasks_version
+            .load(Ordering::SeqCst);
+        if self.inner.persisted_version.load(Ordering::SeqCst) == version {
+            // 其他任务已经保存过相同版本，直接跳过
+            return;
+        }
         let records: Vec<TaskRecord> = self
             .inner
             .tasks
@@ -134,8 +156,62 @@ impl AppState {
             .collect();
         *self.inner.last_persist.lock().await = Instant::now();
         let path = self.inner.app_data_dir.join("config/tasks.json");
-        if let Err(error) = atomic_json(&path, &records) {
+        let result = tokio::task::spawn_blocking(move || {
+            atomic_json_compact(&path, &records)
+        })
+        .await
+        .unwrap_or_else(|error| Err(AppError::fatal("persist_tasks", error.to_string())));
+        if let Err(error) = result {
             log::warn!("无法保存下载任务：{error}");
+        } else {
+            self.inner
+                .persisted_version
+                .store(version, Ordering::SeqCst);
+        }
+        if self.inner.tasks_version.load(Ordering::SeqCst) != version {
+            // 保存期间任务又发生变化，稍后再补一次
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            drop(_guard);
+            let state = self.clone();
+            tokio::spawn(async move {
+                state.persist_tasks().await;
+            });
+        }
+    }
+
+    /// 合并短时间内的多次变化，只向界面推送一次完整任务列表
+    fn schedule_notify(&self) {
+        self.inner
+            .tasks_version
+            .fetch_add(1, Ordering::SeqCst);
+        self.inner.notify_pending.store(true, Ordering::SeqCst);
+        if self.inner.notify_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let state = self.clone();
+        tokio::spawn(async move {
+            loop {
+                if !state.inner.notify_pending.swap(false, Ordering::SeqCst) {
+                    state.inner.notify_running.store(false, Ordering::SeqCst);
+                    // 关闭前可能有新变化，再确认一次
+                    if !state.inner.notify_pending.swap(false, Ordering::SeqCst) {
+                        return;
+                    }
+                    state.inner.notify_running.store(true, Ordering::SeqCst);
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                let snapshot = state.list_tasks().await;
+                state.send_event(TaskEvent::Tasks(snapshot)).await;
+            }
+        });
+    }
+
+    async fn send_event(&self, event: TaskEvent) {
+        for channel in self.inner.task_channels.lock().await.values() {
+            let _ = channel.send(event.clone());
+        }
+        if let Some(channel) = self.inner.events.lock().await.as_ref() {
+            let _ = channel.send(event);
         }
     }
 
@@ -176,15 +252,30 @@ impl AppState {
             .insert(id, channel);
         self.inner.tasks.lock().await.insert(id, record);
         self.inner.conflict_actions.lock().await.remove(&id);
+        self.schedule_notify();
+    }
+
+    /// 批量加入任务：一次性落盘、一次性通知
+    pub async fn insert_tasks(&self, records: Vec<TaskRecord>, channel: Channel<TaskEvent>) {
+        if records.is_empty() {
+            return;
+        }
+        {
+            let mut channels = self.inner.task_channels.lock().await;
+            for record in &records {
+                channels.insert(record.public.id, channel.clone());
+            }
+        }
+        {
+            let mut tasks = self.inner.tasks.lock().await;
+            for record in records {
+                tasks.insert(record.public.id, record);
+            }
+        }
         self.persist_tasks().await;
     }
     pub async fn broadcast(&self, event: TaskEvent) {
-        for channel in self.inner.task_channels.lock().await.values() {
-            let _ = channel.send(event.clone());
-        }
-        if let Some(channel) = self.inner.events.lock().await.as_ref() {
-            let _ = channel.send(event);
-        }
+        self.send_event(event).await;
     }
     pub async fn record(&self, id: Uuid) -> Option<TaskRecord> {
         self.inner.tasks.lock().await.get(&id).cloned()
@@ -199,15 +290,12 @@ impl AppState {
             tasks.insert(record.public.id, record.clone());
             changed
         };
-        if let Some(channel) = self.inner.task_channels.lock().await.get(&record.public.id) {
-            let _ = channel.send(TaskEvent::Snapshot(record.public.clone()));
-        }
-        if let Some(channel) = self.inner.events.lock().await.as_ref() {
-            let _ = channel.send(TaskEvent::Snapshot(record.public.clone()));
-        }
-        let should_persist = status_changed || self.inner.last_persist.lock().await.elapsed() >= Duration::from_secs(1);
+        let should_persist = status_changed
+            || self.inner.last_persist.lock().await.elapsed() >= Duration::from_secs(2);
         if should_persist {
             self.persist_tasks().await;
+        } else {
+            self.schedule_notify();
         }
     }
     pub async fn list_tasks(&self) -> Vec<crate::models::DownloadTask> {
@@ -234,6 +322,17 @@ fn load_json<T: serde::de::DeserializeOwned>(path: &Path) -> Option<T> {
     fs::read(path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+pub fn atomic_json_compact<T: serde::Serialize>(path: &Path, value: &T) -> AppResult<()> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::fatal("invalid_path", "配置路径无父目录"))?;
+    fs::create_dir_all(parent)?;
+    let temp = path.with_extension("tmp");
+    fs::write(&temp, serde_json::to_vec(value)?)?;
+    fs::rename(&temp, path)?;
+    Ok(())
 }
 
 pub fn atomic_json<T: serde::Serialize>(path: &Path, value: &T) -> AppResult<()> {

@@ -305,6 +305,7 @@ pub struct TaskRecord {
 #[serde(tag = "event", content = "data", rename_all = "camelCase")]
 pub enum TaskEvent {
     Snapshot(DownloadTask),
+    Tasks(Vec<DownloadTask>),
     QueuePaused { paused: bool },
 }
 
