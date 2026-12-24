@@ -139,45 +139,43 @@ impl AppState {
 
     async fn persist_tasks(&self) {
         self.schedule_notify();
-        let _guard = self.inner.persist_lock.lock().await;
-        let version = self
-            .inner
-            .tasks_version
-            .load(Ordering::SeqCst);
-        if self.inner.persisted_version.load(Ordering::SeqCst) == version {
-            // 其他任务已经保存过相同版本，直接跳过
-            return;
-        }
-        let records: Vec<TaskRecord> = self
-            .inner
-            .tasks
-            .lock()
-            .await
-            .values()
-            .cloned()
-            .collect();
-        *self.inner.last_persist.lock().await = Instant::now();
-        let path = self.inner.app_data_dir.join("config/tasks.json");
-        let result = tokio::task::spawn_blocking(move || {
-            atomic_json_compact(&path, &records)
-        })
-        .await
-        .unwrap_or_else(|error| Err(AppError::fatal("persist_tasks", error.to_string())));
-        if let Err(error) = result {
-            log::warn!("无法保存下载任务：{error}");
-        } else {
-            self.inner
-                .persisted_version
-                .store(version, Ordering::SeqCst);
-        }
-        if self.inner.tasks_version.load(Ordering::SeqCst) != version {
+        loop {
+            let saved_version = {
+                let _guard = self.inner.persist_lock.lock().await;
+                let version = self.inner.tasks_version.load(Ordering::SeqCst);
+                if self.inner.persisted_version.load(Ordering::SeqCst) == version {
+                    // 其他任务已经保存过相同版本，直接跳过
+                    return;
+                }
+                let records: Vec<TaskRecord> = self
+                    .inner
+                    .tasks
+                    .lock()
+                    .await
+                    .values()
+                    .cloned()
+                    .collect();
+                *self.inner.last_persist.lock().await = Instant::now();
+                let path = self.inner.app_data_dir.join("config/tasks.json");
+                let result = tokio::task::spawn_blocking(move || {
+                    atomic_json_compact(&path, &records)
+                })
+                .await
+                .unwrap_or_else(|error| Err(AppError::fatal("persist_tasks", error.to_string())));
+                if let Err(error) = result {
+                    log::warn!("无法保存下载任务：{error}");
+                } else {
+                    self.inner
+                        .persisted_version
+                        .store(version, Ordering::SeqCst);
+                }
+                version
+            };
+            if self.inner.tasks_version.load(Ordering::SeqCst) == saved_version {
+                return;
+            }
             // 保存期间任务又发生变化，稍后再补一次
             tokio::time::sleep(Duration::from_millis(150)).await;
-            drop(_guard);
-            let state = self.clone();
-            tokio::spawn(async move {
-                state.persist_tasks().await;
-            });
         }
     }
 
