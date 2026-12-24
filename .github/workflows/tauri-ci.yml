@@ -179,50 +179,18 @@ jobs:
             throw "Git 标签版本 $tagVersion 与 tauri.conf.json 版本 $appVersion 不一致"
           }
 
-      - name: Build and publish Tauri release
-        uses: tauri-apps/tauri-action@v0
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build Lite installer
+        run: npx tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.lite.conf.json --config src-tauri/tauri.ci-nosign.conf.json
 
-          # 私钥内容，不是公钥，也不是文件路径
-          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
-
-          # 如果私钥没有密码，这个 Secret 可以留空
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
-
-        with:
-          # __VERSION__ 会被替换为 tauri.conf.json 中的版本
-          tagName: v__VERSION__
-          releaseName: YouTube Downloader v__VERSION__
-
-          releaseBody: |
-            YouTube Downloader v__VERSION__
-
-            请下载 Windows x64 NSIS 安装包进行安装或升级。
-
-          # 必须为 false；Draft Release 不会被 /releases/latest 找到
-          releaseDraft: false
-          prerelease: false
-
-          # 使用 GitHub 自动生成 Release Notes
-          generateReleaseNotes: true
-
-          # 自动上传 latest.json
-          uploadUpdaterJson: true
-
-          # 自动上传 Tauri CLI 生成的 .sig
-          uploadUpdaterSignatures: true
-
-          # Windows 同时存在 MSI/NSIS 时优先选择 NSIS
-          updaterJsonPreferNsis: true
-
-          # 不额外上传裸 exe
-          uploadPlainBinary: false
-
-          # Lite 是官方自动更新版本
-          args: >-
-            --target x86_64-pc-windows-msvc
-            --config src-tauri/tauri.lite.conf.json
+      - name: Collect Lite installer
+        shell: pwsh
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Path dist-installers -Force | Out-Null
+          $installer = Get-ChildItem -LiteralPath "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis" -Filter "*.exe" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "未找到 Lite 安装包" }
+          Copy-Item -LiteralPath $installer.FullName -Destination "dist-installers/YouTube_Downloader_${version}_Lite_x64-setup.exe" -Force
 
       - name: Fetch Core tools
         shell: pwsh
@@ -231,15 +199,27 @@ jobs:
       - name: Build Core installer
         run: npx tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.core.conf.json --config src-tauri/tauri.ci-nosign.conf.json
 
-      - name: Upload Core installer to release
+      - name: Collect Core installer
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $version = (Get-Content -Raw -LiteralPath "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
           $installer = Get-ChildItem -LiteralPath "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis" -Filter "*.exe" |
             Sort-Object LastWriteTime -Descending | Select-Object -First 1
           if (-not $installer) { throw "未找到 Core 安装包" }
-          $asset = "YouTube_Downloader_${version}_Core_x64-setup.exe"
-          Copy-Item -LiteralPath $installer.FullName -Destination $asset -Force
-          gh release upload $env:GITHUB_REF_NAME $asset --clobber
+          Copy-Item -LiteralPath $installer.FullName -Destination "dist-installers/YouTube_Downloader_${version}_Core_x64-setup.exe" -Force
+          Get-ChildItem -LiteralPath dist-installers -File | Format-Table Name, Length
+
+      - name: Publish GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:GITHUB_REF_NAME
+          $version = $tag -replace '^v', ''
+          $exists = gh release view $tag --json tagName 2>$null
+          if ($LASTEXITCODE -ne 0) {
+            gh release create $tag --title "YouTube Downloader $tag" --generate-notes --notes "YouTube Downloader v$version
+          
+          请下载 Windows x64 NSIS 安装包进行安装或升级。"
+          }
+          gh release upload $tag dist-installers/*.exe --clobber
