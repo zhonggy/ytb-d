@@ -37,6 +37,10 @@ export function TaskTable() {
   );
   const [actionError, setActionError] = useState("");
   const [confirmClear, setConfirmClear] = useState(false);
+  const failedCount = useMemo(
+    () => tasks.filter((task) => task.status === "failed").length,
+    [tasks],
+  );
 
   if (!tasks.length) {
     return <div className="empty">下载任务会显示在这里</div>;
@@ -46,6 +50,15 @@ export function TaskTable() {
     queuePaused && ["queued", "pending", "resolving"].includes(task.status)
       ? "paused"
       : task.status;
+
+  const retryFailed = async () => {
+    setActionError("");
+    try {
+      await api.retryFailedTasks();
+    } catch (reason) {
+      setActionError(`重新下载失败任务失败：${normalizeError(reason)}`);
+    }
+  };
 
   const clearTasks = async () => {
     setActionError("");
@@ -64,11 +77,16 @@ export function TaskTable() {
           <span className="muted">确定清空全部任务（包括未完成的）？</span>
           <button className="ghost danger" onClick={clearTasks}>确认清空</button>
           <button className="ghost" onClick={() => setConfirmClear(false)}>取消</button>
-        </>) : (
+        </>) : (<>
+          {failedCount > 0 && (
+            <button className="ghost" onClick={retryFailed}>
+              <Icon name="refresh" />重新下载失败任务 ({failedCount})
+            </button>
+          )}
           <button className="ghost" onClick={() => setConfirmClear(true)}>
             <Icon name="delete_sweep" />清空任务列表
           </button>
-        )}
+        </>)}
       </div>
       {actionError && <div className="alert error task-action-error" role="alert">
         <span>{actionError}</span><button onClick={() => setActionError("")}>关闭</button>

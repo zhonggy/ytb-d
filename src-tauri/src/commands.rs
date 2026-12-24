@@ -74,6 +74,11 @@ pub async fn list_tasks(state: State<'_, AppState>) -> AppResult<Vec<DownloadTas
 }
 
 #[tauri::command]
+pub async fn retry_failed_tasks(state: State<'_, AppState>) -> AppResult<usize> {
+    downloader::retry_failed(state.inner().clone()).await
+}
+
+#[tauri::command]
 pub async fn clear_tasks(state: State<'_, AppState>) -> AppResult<()> {
     downloader::clear_tasks(state.inner()).await
 }

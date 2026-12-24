@@ -42,6 +42,7 @@ export const api = {
     channel.onmessage = onEvent;
     return invoke<string[]>("enqueue_downloads_batch", { requests, onEvent: channel });
   },
+  retryFailedTasks: () => invoke<number>("retry_failed_tasks"),
   clearTasks: () => invoke<void>("clear_tasks"),
   cancelTask: (id: string) => invoke<void>("cancel_task", { id }),
   retryTask: (id: string) => invoke<void>("retry_task", { id }),

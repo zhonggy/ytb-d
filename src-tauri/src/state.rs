@@ -323,6 +323,39 @@ impl AppState {
         self.persist_tasks().await;
         pids
     }
+    /// 把所有失败的任务重新标记为排队中，返回需要重新执行的 id（按加入先后排序）
+    pub async fn requeue_failed(&self) -> Vec<Uuid> {
+        let mut ids = Vec::new();
+        {
+            let mut tasks = self.inner.tasks.lock().await;
+            let mut failed: Vec<Uuid> = tasks
+                .values()
+                .filter(|record| record.public.status == TaskStatus::Failed)
+                .map(|record| record.public.id)
+                .collect();
+            failed.sort_by(|left, right| {
+                tasks
+                    .get(left)
+                    .map(|record| record.public.created_at)
+                    .cmp(&tasks.get(right).map(|record| record.public.created_at))
+            });
+            for id in failed {
+                if let Some(record) = tasks.get_mut(&id) {
+                    record.public.status = TaskStatus::Queued;
+                    record.public.progress = 0.0;
+                    record.public.error = None;
+                    record.public.speed = None;
+                    record.public.eta = None;
+                    record.public.conflict_path = None;
+                    ids.push(id);
+                }
+            }
+        }
+        if !ids.is_empty() {
+            self.persist_tasks().await;
+        }
+        ids
+    }
     pub async fn set_pid(&self, id: Uuid, pid: u32) {
         self.inner.child_pids.lock().await.insert(id, pid);
     }

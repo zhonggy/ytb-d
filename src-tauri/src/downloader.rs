@@ -218,11 +218,27 @@ pub async fn retry(state: AppState, id: Uuid) -> AppResult<()> {
     record.public.status = TaskStatus::Queued;
     record.public.progress = 0.0;
     record.public.error = None;
+    record.public.speed = None;
+    record.public.eta = None;
+    record.public.conflict_path = None;
     state.update_record(record).await;
     tokio::spawn(async move {
         run_task(state, id).await;
     });
     Ok(())
+}
+
+/// 重新下载所有失败的任务，已完成的任务不受影响
+pub async fn retry_failed(state: AppState) -> AppResult<usize> {
+    let ids = state.requeue_failed().await;
+    for id in &ids {
+        let state = state.clone();
+        let id = *id;
+        tokio::spawn(async move {
+            run_task(state, id).await;
+        });
+    }
+    Ok(ids.len())
 }
 
 pub async fn clear_tasks(state: &AppState) -> AppResult<()> {

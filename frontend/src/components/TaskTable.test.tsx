@@ -184,4 +184,25 @@ describe("TaskTable", () => {
     render(<TaskTable />);
     expect(screen.getByText("已暂停")).toBeTruthy();
   });
+
+  it("offers a retry-all-failed button when there are failed tasks", () => {
+    useAppStore.setState({
+      tasks: {
+        failed: {
+          id: "failed",
+          url: "https://youtu.be/failed",
+          title: "失败的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "failed",
+          progress: 0,
+          error: "下载失败",
+          createdAt: "2026-08-26T00:00:00Z",
+        },
+      },
+    });
+
+    render(<TaskTable />);
+    expect(screen.getByText(/重新下载失败任务/)).toBeInTheDocument();
+  });
 });
