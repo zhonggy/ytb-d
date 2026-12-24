@@ -77,6 +77,30 @@ describe("TaskTable", () => {
     expect(titles).toEqual(["下载中的视频", "排队中的视频", "已完成的视频"]);
   });
 
+  it("shows conflict actions when a same-name file exists", () => {
+    useAppStore.setState({
+      tasks: {
+        conflict: {
+          id: "conflict",
+          url: "https://youtu.be/conflict",
+          title: "同名视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "conflict",
+          progress: 0,
+          conflictPath: "C:\\Downloads\\同名视频 [abc].mp4",
+          createdAt: "2026-08-26T00:00:00Z",
+        },
+      },
+    });
+
+    render(<TaskTable />);
+    expect(screen.getByText(/已存在同名文件/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "下载" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "跳过" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "全部跳过" })).toBeInTheDocument();
+  });
+
   it("shows an open-directory action for completed downloads", () => {
     useAppStore.setState({
       tasks: {

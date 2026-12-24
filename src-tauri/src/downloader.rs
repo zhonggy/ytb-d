@@ -2,8 +2,8 @@ use crate::{
     cookie,
     error::{AppError, AppResult},
     models::{
-        CookieStatus, DownloadRequest, DownloadTask, ParseRequest, TaskEvent, TaskRecord,
-        TaskStatus, VideoInfo,
+        ConflictAction, CookieStatus, DownloadRequest, DownloadTask, ParseRequest, TaskEvent,
+        TaskRecord, TaskStatus, VideoInfo,
     },
     runtime,
     state::AppState,
@@ -13,7 +13,7 @@ use regex::Regex;
 use serde_json::Value;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
-use std::{path::Path, process::Stdio, time::Duration};
+use std::{path::{Path, PathBuf}, process::Stdio, time::Duration};
 use tauri::ipc::Channel;
 use tokio::{
     io::{AsyncBufReadExt, BufReader},
@@ -243,12 +243,15 @@ async fn run_task(state: AppState, id: Uuid) {
             record.public.status = TaskStatus::Queued;
             record.public.speed = None;
             record.public.eta = None;
+            record.public.conflict_path = None;
             state.update_record(record).await;
             drop(_permit);
             continue;
         }
         match result {
-            Ok(()) if !is_cancelled(&state, id).await => {
+            Ok(()) if !is_cancelled(&state, id).await
+                && !matches!(record.public.status, TaskStatus::Skipped | TaskStatus::Conflict) =>
+            {
                 record.public.status = TaskStatus::Completed;
                 record.public.progress = 100.0;
                 record.public.speed = None;
@@ -275,7 +278,34 @@ async fn execute_download(state: &AppState, record: &mut TaskRecord) -> AppResul
     } else {
         None
     };
+    let mut force_overwrites = false;
+    if let Some(existing) = existing_output_path(state, record, cookie.as_ref().map(|file| file.path())).await {
+        record.public.conflict_path = Some(existing.display().to_string());
+        match wait_conflict_choice(state, record).await {
+            Some(ConflictChoice::Overwrite) => {
+                record.public.conflict_path = None;
+                state.update_record(record.clone()).await;
+                force_overwrites = true;
+            }
+            Some(ConflictChoice::Skip) => {
+                record.public.conflict_path = None;
+                record.public.status = TaskStatus::Skipped;
+                record.public.speed = None;
+                record.public.eta = None;
+                state.update_record(record.clone()).await;
+                return Ok(());
+            }
+            None => {
+                record.public.conflict_path = None;
+                state.update_record(record.clone()).await;
+                return Ok(());
+            }
+        }
+    }
     let mut command = Command::new(binary);
+    if force_overwrites {
+        command.arg("--force-overwrites");
+    }
     command.args([
         "--newline",
         "--no-playlist",
@@ -441,6 +471,116 @@ fn append_common_args(
     } else if command_available("deno") {
         command.args(["--js-runtimes", "deno"]);
     }
+    Ok(())
+}
+
+enum ConflictChoice {
+    Overwrite,
+    Skip,
+}
+
+async fn existing_output_path(
+    state: &AppState,
+    record: &TaskRecord,
+    cookie: Option<&Path>,
+) -> Option<PathBuf> {
+    let binary = runtime::yt_dlp_path(state)?;
+    let mut command = Command::new(binary);
+    command.args([
+        "--no-playlist",
+        "--no-warnings",
+        "--skip-download",
+        "--print",
+        "filename",
+        "--output",
+        "%(title)s [%(id)s].%(ext)s",
+        "--merge-output-format",
+        "mp4",
+        "--format",
+        &record.public.format_id,
+        "--paths",
+        &record.public.output_dir,
+    ]);
+    append_common_args(&mut command, state, record.proxy_url.as_deref(), cookie).ok()?;
+    command.arg(&record.public.url);
+    configure(&mut command);
+    let output = command.output().await.ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let printed = stdout.lines().rev().find(|line| !line.trim().is_empty())?.trim();
+    let candidate = PathBuf::from(printed);
+    let path = if candidate.is_absolute() {
+        candidate
+    } else {
+        Path::new(&record.public.output_dir).join(candidate)
+    };
+    if path.is_file() {
+        return Some(path);
+    }
+    // 合并后扩展名可能与打印结果不同，按文件名主干再匹配一次
+    let stem = path.file_stem()?.to_string_lossy().into_owned();
+    let dir = path.parent()?;
+    let mut entries = tokio::fs::read_dir(dir).await.ok()?;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let entry_path = entry.path();
+        if entry_path.is_file()
+            && entry_path
+                .file_stem()
+                .map(|value| value.to_string_lossy() == stem)
+                .unwrap_or(false)
+        {
+            return Some(entry_path);
+        }
+    }
+    None
+}
+
+async fn wait_conflict_choice(
+    state: &AppState,
+    record: &mut TaskRecord,
+) -> Option<ConflictChoice> {
+    if state.skips_existing() {
+        return Some(ConflictChoice::Skip);
+    }
+    record.public.status = TaskStatus::Conflict;
+    record.public.speed = None;
+    record.public.eta = None;
+    state.update_record(record.clone()).await;
+    loop {
+        if is_cancelled(state, record.public.id).await || state.is_paused() {
+            return None;
+        }
+        if let Some(action) = state.take_conflict_action(record.public.id).await {
+            return Some(match action {
+                ConflictAction::Overwrite => ConflictChoice::Overwrite,
+                ConflictAction::Skip | ConflictAction::SkipAll => ConflictChoice::Skip,
+            });
+        }
+        if state.skips_existing() {
+            return Some(ConflictChoice::Skip);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
+pub async fn resolve_conflict(
+    state: &AppState,
+    id: Uuid,
+    action: ConflictAction,
+) -> AppResult<()> {
+    let record = state
+        .record(id)
+        .await
+        .ok_or_else(|| AppError::user("task_not_found", "任务不存在"))?;
+    if record.public.status != TaskStatus::Conflict {
+        return Err(AppError::user(
+            "no_conflict",
+            "该任务当前没有同名文件冲突",
+        ));
+    }
+    state.decide_conflict(id, action).await;
     Ok(())
 }
 

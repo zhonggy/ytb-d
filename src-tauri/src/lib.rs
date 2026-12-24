@@ -102,6 +102,7 @@ pub fn run() {
             commands::subscribe_tasks,
             commands::cancel_task,
             commands::retry_task,
+            commands::resolve_task_conflict,
             commands::open_task_directory,
             commands::set_queue_paused,
             commands::get_settings,

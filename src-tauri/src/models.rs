@@ -261,6 +261,8 @@ pub enum TaskStatus {
     Completed,
     Failed,
     Cancelled,
+    Conflict,
+    Skipped,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -276,7 +278,17 @@ pub struct DownloadTask {
     pub speed: Option<String>,
     pub eta: Option<String>,
     pub error: Option<String>,
+    #[serde(default)]
+    pub conflict_path: Option<String>,
     pub created_at: DateTime<Utc>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ConflictAction {
+    Overwrite,
+    Skip,
+    SkipAll,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

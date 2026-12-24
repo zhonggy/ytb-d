@@ -1,6 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
-    models::{Settings, TaskEvent, TaskRecord, TaskStatus},
+    models::{ConflictAction, Settings, TaskEvent, TaskRecord, TaskStatus},
 };
 use std::{
     collections::HashMap,
@@ -32,6 +32,8 @@ struct Inner {
     pub semaphore: RwLock<Arc<Semaphore>>,
     pub events: Mutex<Option<Channel<TaskEvent>>>,
     pub last_persist: Mutex<Instant>,
+    pub conflict_actions: Mutex<HashMap<Uuid, ConflictAction>>,
+    pub skip_existing: AtomicBool,
 }
 
 impl AppState {
@@ -56,6 +58,8 @@ impl AppState {
                 semaphore: RwLock::new(Arc::new(Semaphore::new(max))),
                 events: Mutex::new(None),
                 last_persist: Mutex::new(Instant::now() - Duration::from_secs(10)),
+                conflict_actions: Mutex::new(HashMap::new()),
+                skip_existing: AtomicBool::new(false),
             }),
         })
     }
@@ -75,10 +79,12 @@ impl AppState {
                         | TaskStatus::Queued
                         | TaskStatus::Downloading
                         | TaskStatus::Postprocessing
+                        | TaskStatus::Conflict
                 ) {
                     record.public.status = TaskStatus::Queued;
                     record.public.speed = None;
                     record.public.eta = None;
+                    record.public.conflict_path = None;
                     resumed.push(record.public.id);
                 }
                 tasks.insert(record.public.id, record);
@@ -92,6 +98,29 @@ impl AppState {
 
     pub async fn subscribe(&self, channel: Channel<TaskEvent>) {
         *self.inner.events.lock().await = Some(channel);
+    }
+
+    pub fn skips_existing(&self) -> bool {
+        self.inner.skip_existing.load(Ordering::SeqCst)
+    }
+
+    pub async fn decide_conflict(&self, id: Uuid, action: ConflictAction) {
+        if action == ConflictAction::SkipAll {
+            self.inner.skip_existing.store(true, Ordering::SeqCst);
+            let tasks = self.inner.tasks.lock().await;
+            let mut actions = self.inner.conflict_actions.lock().await;
+            for record in tasks.values() {
+                if record.public.status == TaskStatus::Conflict {
+                    actions.insert(record.public.id, ConflictAction::Skip);
+                }
+            }
+            return;
+        }
+        self.inner.conflict_actions.lock().await.insert(id, action);
+    }
+
+    pub async fn take_conflict_action(&self, id: Uuid) -> Option<ConflictAction> {
+        self.inner.conflict_actions.lock().await.remove(&id)
     }
 
     async fn persist_tasks(&self) {
@@ -149,6 +178,7 @@ impl AppState {
             .lock()
             .await
             .insert(record.public.id, record);
+        self.inner.conflict_actions.lock().await.remove(&record.public.id);
         self.persist_tasks().await;
     }
     pub async fn broadcast(&self, event: TaskEvent) {

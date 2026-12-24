@@ -70,6 +70,15 @@ pub async fn cancel_task(state: State<'_, AppState>, id: Uuid) -> AppResult<()> 
 }
 
 #[tauri::command]
+pub async fn resolve_task_conflict(
+    state: State<'_, AppState>,
+    id: Uuid,
+    action: ConflictAction,
+) -> AppResult<()> {
+    downloader::resolve_conflict(state.inner(), id, action).await
+}
+
+#[tauri::command]
 pub async fn retry_task(state: State<'_, AppState>, id: Uuid) -> AppResult<()> {
     downloader::retry(state.inner().clone(), id).await
 }

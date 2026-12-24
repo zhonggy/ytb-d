@@ -1,6 +1,7 @@
 export type TaskStatus =
   | "pending" | "resolving" | "queued" | "downloading"
-  | "postprocessing" | "completed" | "failed" | "cancelled";
+  | "postprocessing" | "completed" | "failed" | "cancelled"
+  | "conflict" | "skipped";
 
 export interface AppError {
   code: string;
@@ -57,6 +58,7 @@ export interface DownloadTask {
   speed?: string;
   eta?: string;
   error?: string;
+  conflictPath?: string;
   createdAt: string;
 }
 

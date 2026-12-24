@@ -36,6 +36,8 @@ export const api = {
   },
   cancelTask: (id: string) => invoke<void>("cancel_task", { id }),
   retryTask: (id: string) => invoke<void>("retry_task", { id }),
+  resolveTaskConflict: (id: string, action: "overwrite" | "skip" | "skipAll") =>
+    invoke<void>("resolve_task_conflict", { id, action }),
   openTaskDirectory: (id: string) => invoke<void>("open_task_directory", { id }),
   setQueuePaused: (paused: boolean) =>
     invoke<void>("set_queue_paused", { paused }),

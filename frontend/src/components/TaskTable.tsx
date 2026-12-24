@@ -12,20 +12,24 @@ const statusText: Record<string, string> = {
   completed: "已完成",
   failed: "失败",
   cancelled: "已取消",
+  conflict: "存在同名文件，等待确认",
+  skipped: "已跳过",
 };
 
-const activeStatuses = ["pending", "resolving", "queued", "downloading", "postprocessing"];
+const activeStatuses = ["pending", "resolving", "queued", "downloading", "postprocessing", "conflict"];
 
 // 下载中的任务始终排在最前面，已完成的排在最后
 const statusRank: Record<string, number> = {
   downloading: 0,
-  postprocessing: 1,
-  resolving: 2,
-  queued: 3,
-  pending: 4,
-  failed: 5,
-  cancelled: 6,
-  completed: 7,
+  conflict: 1,
+  postprocessing: 2,
+  resolving: 3,
+  queued: 4,
+  pending: 5,
+  failed: 6,
+  cancelled: 7,
+  skipped: 8,
+  completed: 9,
 };
 
 export function TaskTable() {
@@ -80,6 +84,11 @@ export function TaskTable() {
             {activeStatuses.includes(task.status) && (
               <button className="ghost" onClick={() => api.cancelTask(task.id)}>取消</button>
             )}
+            {task.status === "conflict" && (<>
+              <button className="ghost" onClick={() => api.resolveTaskConflict(task.id, "overwrite")}>下载</button>
+              <button className="ghost" onClick={() => api.resolveTaskConflict(task.id, "skip")}>跳过</button>
+              <button className="ghost" onClick={() => api.resolveTaskConflict(task.id, "skipAll")}>全部跳过</button>
+            </>)}
             {["failed", "cancelled"].includes(task.status) && (
               <button className="ghost" onClick={async () => {
                 await api.retryTask(task.id);
@@ -98,6 +107,7 @@ export function TaskTable() {
               }}><Icon name="folder_open" />打开目录</button>
             )}
           </div>
+          {task.conflictPath && <p className="task-error">已存在同名文件：{task.conflictPath}</p>}
           {task.error && <p className="task-error">{task.error}</p>}
         </article>
       ))}
