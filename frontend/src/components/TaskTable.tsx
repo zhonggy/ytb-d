@@ -18,28 +18,13 @@ const statusText: Record<string, string> = {
 
 const activeStatuses = ["pending", "resolving", "queued", "downloading", "postprocessing", "conflict"];
 
-// 下载中的任务始终排在最前面，已完成的排在最后
-const statusRank: Record<string, number> = {
-  downloading: 0,
-  conflict: 1,
-  failed: 2,
-  postprocessing: 3,
-  resolving: 4,
-  queued: 5,
-  pending: 6,
-  cancelled: 7,
-  skipped: 8,
-  completed: 9,
-};
+// 任务顺序固定按加入先后排列，状态变化不改变位置，下载也从最上面的任务开始
 
 export function TaskTable() {
   const taskMap = useAppStore((state) => state.tasks);
   const tasks = useMemo(
     () =>
-      Object.values(taskMap).sort((a, b) => {
-        const rankDiff = (statusRank[a.status] ?? 99) - (statusRank[b.status] ?? 99);
-        return rankDiff !== 0 ? rankDiff : b.createdAt.localeCompare(a.createdAt);
-      }),
+      Object.values(taskMap).sort((a, b) => a.createdAt.localeCompare(b.createdAt)),
     [taskMap],
   );
   const apply = useAppStore((state) => state.applyTaskEvent);

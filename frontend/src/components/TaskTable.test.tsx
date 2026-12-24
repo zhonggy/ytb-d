@@ -36,7 +36,7 @@ describe("TaskTable", () => {
     expect(screen.getByText("正在处理 1 个下载任务")).toBeInTheDocument();
   });
 
-  it("keeps downloading tasks above queued and completed tasks", () => {
+  it("keeps task order by creation time regardless of status", () => {
     useAppStore.setState({
       tasks: {
         downloading: {
@@ -101,7 +101,7 @@ describe("TaskTable", () => {
     expect(screen.getByRole("button", { name: "全部跳过" })).toBeInTheDocument();
   });
 
-  it("keeps failed tasks above queued and completed tasks", () => {
+  it("keeps failed tasks in their original position", () => {
     useAppStore.setState({
       tasks: {
         failed: {

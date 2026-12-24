@@ -480,6 +480,8 @@ async fn execute_download(state: &AppState, record: &mut TaskRecord) -> AppResul
             "download_failed",
             if stderr.is_empty() {
                 "下载进程异常退出".into()
+            } else if let Some(message) = friendly_message(&stderr) {
+                message
             } else {
                 sanitize_text(&stderr)
             },
@@ -519,11 +521,75 @@ enum ConflictChoice {
     Skip,
 }
 
+fn video_id_from_url(value: &str) -> Option<String> {
+    let url = url::Url::parse(value.trim()).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    let candidate = if host == "youtu.be" {
+        url.path().trim_matches('/').to_owned()
+    } else if host == "youtube.com" || host.ends_with(".youtube.com") {
+        if let Some(id) = url
+            .query_pairs()
+            .find(|(key, _)| key == "v")
+            .map(|(_, value)| value.to_string())
+        {
+            id
+        } else {
+            let mut segments = url.path_segments()?;
+            let first = segments.next().unwrap_or_default();
+            if matches!(first, "shorts" | "embed" | "live" | "v") {
+                segments.next().unwrap_or_default().to_owned()
+            } else {
+                return None;
+            }
+        }
+    } else {
+        return None;
+    };
+    let candidate = candidate.trim();
+    if candidate.len() >= 6
+        && candidate
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+    {
+        Some(candidate.to_owned())
+    } else {
+        None
+    }
+}
+
+async fn find_output_with_id(dir: &Path, id: &str) -> Option<PathBuf> {
+    let marker = format!("[{}]", id.to_ascii_lowercase());
+    let mut entries = tokio::fs::read_dir(dir).await.ok()?;
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.ends_with(".part")
+            || name.ends_with(".ytdl")
+            || name.ends_with(".temp")
+            || name.ends_with(".tmp")
+        {
+            continue;
+        }
+        if name.contains(&marker) {
+            return Some(path);
+        }
+    }
+    None
+}
+
 async fn existing_output_path(
     state: &AppState,
     record: &TaskRecord,
     cookie: Option<&Path>,
 ) -> Option<PathBuf> {
+    let output_dir = Path::new(&record.public.output_dir);
+    // 先用链接里的视频 id 直接匹配保存目录中形如 “标题 [id].ext” 的成品文件
+    if let Some(id) = video_id_from_url(&record.public.url) {
+        return find_output_with_id(output_dir, &id).await;
+    }
     let binary = runtime::yt_dlp_path(state)?;
     let mut command = Command::new(binary);
     command.args([
@@ -695,12 +761,46 @@ fn clean_field(value: Option<&str>) -> Option<String> {
         .map(str::to_owned)
 }
 
-fn sanitize_stderr(stderr: &[u8]) -> String {
-    let text = String::from_utf8_lossy(stderr);
+fn friendly_message(text: &str) -> Option<String> {
     let normalized = text.to_ascii_lowercase();
     if normalized.contains("not a bot") || normalized.contains("sign in to confirm") {
-        return "YouTube 要求验证身份。请前往 Cookie 页面完成网页登录并获取 Cookie，然后返回此页面勾选“使用已保存 Cookie”后重试。"
-            .into();
+        return Some(
+            "YouTube 要求验证身份。请前往 Cookie 页面完成网页登录并获取 Cookie，然后返回此页面勾选“使用已保存 Cookie”后重试。"
+                .into(),
+        );
+    }
+    if normalized.contains("private video") {
+        return Some(
+            "该视频是私有的，当前账号无权访问。请在 Cookie 页面登录有权限的账号并启用 Cookie 后重试。"
+                .into(),
+        );
+    }
+    if normalized.contains("members-only")
+        || normalized.contains("join this channel")
+        || normalized.contains("available to this channel's members")
+    {
+        return Some("该视频仅频道会员可见，需要使用已加入会员的账号 Cookie。".into());
+    }
+    if normalized.contains("claimed content")
+        || normalized.contains("copyright")
+        || normalized.contains("blocked it in your country")
+    {
+        return Some("该视频因版权声明或地区限制被屏蔽，无法下载。".into());
+    }
+    if normalized.contains("video unavailable")
+        || normalized.contains("video is not available")
+        || normalized.contains("content isn")
+        || normalized.contains("this video is unavailable")
+    {
+        return Some("视频不可用（可能已被删除、设为私有或受地区限制）。".into());
+    }
+    None
+}
+
+fn sanitize_stderr(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    if let Some(message) = friendly_message(&text) {
+        return message;
     }
     if text.trim().is_empty() {
         "视频解析失败".into()

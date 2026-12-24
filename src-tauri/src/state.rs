@@ -79,7 +79,9 @@ impl AppState {
     /// 加载上次保存的任务，并把未完成的任务重置为排队状态，返回需要恢复执行的 id。
     pub async fn restore_tasks(&self) -> Vec<Uuid> {
         let path = self.inner.app_data_dir.join("config/tasks.json");
-        let saved = load_json::<Vec<TaskRecord>>(&path).unwrap_or_default();
+        let mut saved = load_json::<Vec<TaskRecord>>(&path).unwrap_or_default();
+        // 按加入先后恢复，保证下载顺序与列表顺序一致
+        saved.sort_by(|left, right| left.public.created_at.cmp(&right.public.created_at));
         let mut resumed = Vec::new();
         {
             let mut tasks = self.inner.tasks.lock().await;
