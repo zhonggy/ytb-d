@@ -223,3 +223,23 @@ jobs:
           args: >-
             --target x86_64-pc-windows-msvc
             --config src-tauri/tauri.lite.conf.json
+
+      - name: Fetch Core tools
+        shell: pwsh
+        run: ./scripts/fetch-tools.ps1
+
+      - name: Build Core installer
+        run: npx tauri build --target x86_64-pc-windows-msvc --config src-tauri/tauri.core.conf.json --config src-tauri/tauri.ci-nosign.conf.json
+
+      - name: Upload Core installer to release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $version = (Get-Content -Raw -LiteralPath "src-tauri/tauri.conf.json" | ConvertFrom-Json).version
+          $installer = Get-ChildItem -LiteralPath "src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis" -Filter "*.exe" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "未找到 Core 安装包" }
+          $asset = "YouTube_Downloader_${version}_Core_x64-setup.exe"
+          Copy-Item -LiteralPath $installer.FullName -Destination $asset -Force
+          gh release upload $env:GITHUB_REF_NAME $asset --clobber
