@@ -2,6 +2,7 @@ import { useMemo, useState } from "react";
 import { api } from "../services/api";
 import { normalizeError, useAppStore } from "../stores/appStore";
 import { Icon } from "./Icon";
+import type { DownloadTask as Task } from "../types";
 
 const statusText: Record<string, string> = {
   pending: "等待处理",
@@ -14,6 +15,7 @@ const statusText: Record<string, string> = {
   cancelled: "已取消",
   conflict: "存在同名文件，等待确认",
   skipped: "已跳过",
+  paused: "已暂停",
 };
 
 const activeStatuses = ["pending", "resolving", "queued", "downloading", "postprocessing", "conflict"];
@@ -34,13 +36,40 @@ export function TaskTable() {
     [tasks],
   );
   const [actionError, setActionError] = useState("");
+  const [confirmClear, setConfirmClear] = useState(false);
 
   if (!tasks.length) {
     return <div className="empty">下载任务会显示在这里</div>;
   }
 
+  const displayStatus = (task: Task) =>
+    queuePaused && ["queued", "pending", "resolving"].includes(task.status)
+      ? "paused"
+      : task.status;
+
+  const clearTasks = async () => {
+    setActionError("");
+    try {
+      await api.clearTasks();
+      setConfirmClear(false);
+    } catch (reason) {
+      setActionError(`清空任务列表失败：${normalizeError(reason)}`);
+    }
+  };
+
   return (
     <div className="task-list">
+      <div className="task-list-toolbar">
+        {confirmClear ? (<>
+          <span className="muted">确定清空全部任务（包括未完成的）？</span>
+          <button className="ghost danger" onClick={clearTasks}>确认清空</button>
+          <button className="ghost" onClick={() => setConfirmClear(false)}>取消</button>
+        </>) : (
+          <button className="ghost" onClick={() => setConfirmClear(true)}>
+            <Icon name="delete_sweep" />清空任务列表
+          </button>
+        )}
+      </div>
       {actionError && <div className="alert error task-action-error" role="alert">
         <span>{actionError}</span><button onClick={() => setActionError("")}>关闭</button>
       </div>}
@@ -56,13 +85,15 @@ export function TaskTable() {
           </div>
         </div>
       )}
-      {tasks.map((task) => (
-        <article className={`task-row task-${task.status}`} key={task.id}>
+      {tasks.map((task) => {
+        const status = displayStatus(task);
+        return (
+        <article className={`task-row task-${status}`} key={task.id}>
           <div className="task-main">
             <strong>{task.title || task.url}</strong>
             <small className="task-status">
-              {activeStatuses.includes(task.status) && <span className="mini-spinner" aria-hidden="true" />}
-              {statusText[task.status] || task.status}
+              {status !== "paused" && activeStatuses.includes(task.status) && <span className="mini-spinner" aria-hidden="true" />}
+              {statusText[status] || status}
             </small>
             <div className="progress-track">
               <span style={{ width: `${Math.max(0, Math.min(100, task.progress))}%` }} />
@@ -102,7 +133,8 @@ export function TaskTable() {
           {task.conflictPath && <p className="task-error">已存在同名文件：{task.conflictPath}</p>}
           {task.error && <p className="task-error">{task.error}</p>}
         </article>
-      ))}
+        );
+      })}
     </div>
   );
 }

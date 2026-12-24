@@ -122,6 +122,9 @@ i.bad { background: var(--danger); }
 .empty { border: 1px dashed rgba(148,168,199,.25); border-radius: 14px;
   color: var(--muted); text-align: center; padding: 38px; }
 .task-list { display: grid; gap: 10px; }
+.task-list-toolbar { display: flex; align-items: center; justify-content: flex-end; gap: 10px; }
+.task-list-toolbar .ghost { padding: 7px 14px; display: inline-flex; align-items: center; gap: 6px; }
+.ghost.danger { color: var(--danger); border-color: rgba(255,119,128,.4); }
 .task-row { display: grid; grid-template-columns: 1fr 100px 70px; gap: 18px; align-items: center;
   background: var(--panel); border: 1px solid var(--line); border-radius: 13px; padding: 16px 18px; }
 .task-main strong, .task-main small, .task-meta small { display: block; }

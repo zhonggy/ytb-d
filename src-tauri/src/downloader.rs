@@ -225,6 +225,14 @@ pub async fn retry(state: AppState, id: Uuid) -> AppResult<()> {
     Ok(())
 }
 
+pub async fn clear_tasks(state: &AppState) -> AppResult<()> {
+    let pids = state.clear_tasks().await;
+    for pid in pids {
+        kill_process_tree(pid).await;
+    }
+    Ok(())
+}
+
 pub async fn cancel(state: &AppState, id: Uuid) -> AppResult<()> {
     let mut record = state
         .record(id)

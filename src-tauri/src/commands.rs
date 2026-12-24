@@ -74,6 +74,11 @@ pub async fn list_tasks(state: State<'_, AppState>) -> AppResult<Vec<DownloadTas
 }
 
 #[tauri::command]
+pub async fn clear_tasks(state: State<'_, AppState>) -> AppResult<()> {
+    downloader::clear_tasks(state.inner()).await
+}
+
+#[tauri::command]
 pub async fn cancel_task(state: State<'_, AppState>, id: Uuid) -> AppResult<()> {
     downloader::cancel(state.inner(), id).await
 }

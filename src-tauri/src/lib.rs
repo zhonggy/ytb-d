@@ -101,6 +101,7 @@ pub fn run() {
             commands::enqueue_downloads_batch,
             commands::list_tasks,
             commands::subscribe_tasks,
+            commands::clear_tasks,
             commands::cancel_task,
             commands::retry_task,
             commands::resolve_task_conflict,

@@ -307,6 +307,22 @@ impl AppState {
             .map(|record| record.public.clone())
             .collect()
     }
+    /// 清空所有任务，返回被终止的子进程 pid 列表
+    pub async fn clear_tasks(&self) -> Vec<u32> {
+        let pids: Vec<u32> = self
+            .inner
+            .child_pids
+            .lock()
+            .await
+            .drain()
+            .map(|(_, pid)| pid)
+            .collect();
+        self.inner.tasks.lock().await.clear();
+        self.inner.conflict_actions.lock().await.clear();
+        self.inner.skip_existing.store(false, Ordering::SeqCst);
+        self.persist_tasks().await;
+        pids
+    }
     pub async fn set_pid(&self, id: Uuid, pid: u32) {
         self.inner.child_pids.lock().await.insert(id, pid);
     }

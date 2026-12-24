@@ -5,7 +5,7 @@ import { useAppStore } from "../stores/appStore";
 
 describe("TaskTable", () => {
   beforeEach(() => {
-    useAppStore.setState({ tasks: {} });
+    useAppStore.setState({ tasks: {}, queuePaused: false });
   });
 
   it("shows an empty state", () => {
@@ -162,5 +162,26 @@ describe("TaskTable", () => {
     render(<TaskTable />);
     expect(screen.getByRole("button", { name: "打开目录" })).toBeInTheDocument();
     expect(screen.queryByRole("status")).not.toBeInTheDocument();
+  });
+
+  it("shows paused status for queued tasks when the queue is paused", () => {
+    useAppStore.setState({
+      queuePaused: true,
+      tasks: {
+        queued: {
+          id: "queued",
+          url: "https://youtu.be/queued",
+          title: "暂停中的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "queued",
+          progress: 0,
+          createdAt: "2026-08-26T00:00:00Z",
+        },
+      },
+    });
+
+    render(<TaskTable />);
+    expect(screen.getByText("已暂停")).toBeTruthy();
   });
 });
