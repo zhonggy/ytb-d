@@ -101,6 +101,48 @@ describe("TaskTable", () => {
     expect(screen.getByRole("button", { name: "全部跳过" })).toBeInTheDocument();
   });
 
+  it("keeps failed tasks above queued and completed tasks", () => {
+    useAppStore.setState({
+      tasks: {
+        failed: {
+          id: "failed",
+          url: "https://youtu.be/failed",
+          title: "失败的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "failed",
+          progress: 0,
+          error: "下载失败",
+          createdAt: "2026-08-26T00:00:00Z",
+        },
+        queued: {
+          id: "queued",
+          url: "https://youtu.be/queued",
+          title: "排队中的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "queued",
+          progress: 0,
+          createdAt: "2026-08-26T00:00:01Z",
+        },
+        completed: {
+          id: "completed",
+          url: "https://youtu.be/completed",
+          title: "已完成的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "completed",
+          progress: 100,
+          createdAt: "2026-08-26T00:00:02Z",
+        },
+      },
+    });
+
+    render(<TaskTable />);
+    const titles = screen.getAllByRole("article").map((row) => row.querySelector("strong")?.textContent);
+    expect(titles).toEqual(["失败的视频", "排队中的视频", "已完成的视频"]);
+  });
+
   it("shows an open-directory action for completed downloads", () => {
     useAppStore.setState({
       tasks: {

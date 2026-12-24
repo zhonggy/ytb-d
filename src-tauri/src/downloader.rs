@@ -254,6 +254,10 @@ async fn run_task(state: AppState, id: Uuid) {
         if is_cancelled(&state, id).await {
             return;
         }
+        if state.is_paused() {
+            drop(_permit);
+            continue;
+        }
 
         let Some(mut record) = state.record(id).await else {
             return;
@@ -362,7 +366,8 @@ async fn execute_download(state: &AppState, record: &mut TaskRecord) -> AppResul
     record.public.status = TaskStatus::Downloading;
     state.update_record(record.clone()).await;
     let mut child = command.spawn()?;
-    if let Some(pid) = child.id() {
+    let pid = child.id();
+    if let Some(pid) = pid {
         state.set_pid(record.public.id, pid).await;
     }
     let stdout = child
@@ -411,15 +416,22 @@ async fn execute_download(state: &AppState, record: &mut TaskRecord) -> AppResul
         }
     });
     let mut stderr_task = Some(stderr_task);
+    // 固定间隔检查暂停/取消，不能用每次循环新建的 sleep，否则进度行频繁时永远不会触发
+    let mut ticker = tokio::time::interval(Duration::from_millis(200));
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let line_bytes = tokio::select! {
             line = line_rx.recv() => match line {
                 Some(line) => line,
                 None => break,
             },
-            _ = tokio::time::sleep(Duration::from_millis(200)) => {
+            _ = ticker.tick() => {
                 if is_cancelled(state, record.public.id).await || state.is_paused() {
+                    if let Some(pid) = pid {
+                        kill_process_tree(pid).await;
+                    }
                     let _ = child.kill().await;
+                    let _ = child.wait().await;
                     reader_task.abort();
                     if let Some(task) = stderr_task.take() {
                         task.abort();
@@ -431,8 +443,12 @@ async fn execute_download(state: &AppState, record: &mut TaskRecord) -> AppResul
         };
         let line = String::from_utf8_lossy(&line_bytes);
         let line = line.trim_end();
-        if is_cancelled(state, record.public.id).await {
+        if is_cancelled(state, record.public.id).await || state.is_paused() {
+            if let Some(pid) = pid {
+                kill_process_tree(pid).await;
+            }
             let _ = child.kill().await;
+            let _ = child.wait().await;
             reader_task.abort();
             if let Some(task) = stderr_task.take() {
                 task.abort();
