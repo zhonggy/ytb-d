@@ -152,6 +152,7 @@ pub async fn enqueue(
                 speed: None,
                 eta: None,
                 error: None,
+                conflict_path: None,
                 created_at: Utc::now(),
             },
             use_cookie: request.use_cookie,

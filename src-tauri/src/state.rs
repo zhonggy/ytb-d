@@ -168,17 +168,14 @@ impl AppState {
         self.inner.semaphore.read().await.clone()
     }
     pub async fn insert_task(&self, record: TaskRecord, channel: Channel<TaskEvent>) {
+        let id = record.public.id;
         self.inner
             .task_channels
             .lock()
             .await
-            .insert(record.public.id, channel);
-        self.inner
-            .tasks
-            .lock()
-            .await
-            .insert(record.public.id, record);
-        self.inner.conflict_actions.lock().await.remove(&record.public.id);
+            .insert(id, channel);
+        self.inner.tasks.lock().await.insert(id, record);
+        self.inner.conflict_actions.lock().await.remove(&id);
         self.persist_tasks().await;
     }
     pub async fn broadcast(&self, event: TaskEvent) {
