@@ -16,9 +16,24 @@ const statusText: Record<string, string> = {
 
 const activeStatuses = ["pending", "resolving", "queued", "downloading", "postprocessing"];
 
+// 下载中的任务始终排在最前面，已完成的排在最后
+const statusRank: Record<string, number> = {
+  downloading: 0,
+  postprocessing: 1,
+  resolving: 2,
+  queued: 3,
+  pending: 4,
+  failed: 5,
+  cancelled: 6,
+  completed: 7,
+};
+
 export function TaskTable() {
   const tasks = Object.values(useAppStore((state) => state.tasks))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    .sort((a, b) => {
+      const rankDiff = (statusRank[a.status] ?? 99) - (statusRank[b.status] ?? 99);
+      return rankDiff !== 0 ? rankDiff : b.createdAt.localeCompare(a.createdAt);
+    });
   const apply = useAppStore((state) => state.applyTaskEvent);
   const queuePaused = useAppStore((state) => state.queuePaused);
   const activeTasks = tasks.filter((task) => activeStatuses.includes(task.status));

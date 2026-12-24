@@ -36,6 +36,47 @@ describe("TaskTable", () => {
     expect(screen.getByText("正在处理 1 个下载任务")).toBeInTheDocument();
   });
 
+  it("keeps downloading tasks above queued and completed tasks", () => {
+    useAppStore.setState({
+      tasks: {
+        downloading: {
+          id: "downloading",
+          url: "https://youtu.be/downloading",
+          title: "下载中的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "downloading",
+          progress: 10,
+          createdAt: "2026-08-26T00:00:00Z",
+        },
+        queued: {
+          id: "queued",
+          url: "https://youtu.be/queued",
+          title: "排队中的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "queued",
+          progress: 0,
+          createdAt: "2026-08-26T00:00:02Z",
+        },
+        completed: {
+          id: "completed",
+          url: "https://youtu.be/completed",
+          title: "已完成的视频",
+          outputDir: "C:\\Downloads",
+          formatId: "best",
+          status: "completed",
+          progress: 100,
+          createdAt: "2026-08-26T00:00:03Z",
+        },
+      },
+    });
+
+    render(<TaskTable />);
+    const titles = screen.getAllByRole("article").map((row) => row.querySelector("strong")?.textContent);
+    expect(titles).toEqual(["下载中的视频", "排队中的视频", "已完成的视频"]);
+  });
+
   it("shows an open-directory action for completed downloads", () => {
     useAppStore.setState({
       tasks: {
