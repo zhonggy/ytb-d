@@ -54,6 +54,12 @@ pub async fn enqueue_downloads(
 }
 
 #[tauri::command]
+pub async fn subscribe_tasks(state: State<'_, AppState>, on_event: Channel<TaskEvent>) -> AppResult<()> {
+    state.subscribe(on_event).await;
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn list_tasks(state: State<'_, AppState>) -> AppResult<Vec<DownloadTask>> {
     Ok(state.list_tasks().await)
 }

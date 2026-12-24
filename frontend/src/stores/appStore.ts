@@ -43,6 +43,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   bootstrap: async () => {
     set({ busy: true, error: undefined });
     try {
+      await api.subscribeTasks(get().applyTaskEvent);
       const [runtime, settings, tasks] = await Promise.all([
         api.runtimeStatus(), api.getSettings(), api.listTasks(),
       ]);

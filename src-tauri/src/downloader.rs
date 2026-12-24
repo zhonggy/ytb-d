@@ -168,6 +168,15 @@ pub async fn enqueue(
     Ok(ids)
 }
 
+pub async fn resume_tasks(state: AppState, ids: Vec<Uuid>) {
+    for id in ids {
+        let task_state = state.clone();
+        tokio::spawn(async move {
+            run_task(task_state, id).await;
+        });
+    }
+}
+
 pub async fn retry(state: AppState, id: Uuid) -> AppResult<()> {
     let mut record = state
         .record(id)

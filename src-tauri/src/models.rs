@@ -263,7 +263,7 @@ pub enum TaskStatus {
     Cancelled,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DownloadTask {
     pub id: Uuid,
@@ -279,10 +279,13 @@ pub struct DownloadTask {
     pub created_at: DateTime<Utc>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskRecord {
+    #[serde(flatten)]
     pub public: DownloadTask,
+    #[serde(default)]
     pub use_cookie: bool,
+    #[serde(default)]
     pub proxy_url: Option<String>,
 }
 

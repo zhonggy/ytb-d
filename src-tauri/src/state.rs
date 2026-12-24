@@ -1,6 +1,6 @@
 use crate::{
     error::{AppError, AppResult},
-    models::{Settings, TaskEvent, TaskRecord},
+    models::{Settings, TaskEvent, TaskRecord, TaskStatus},
 };
 use std::{
     collections::HashMap,
@@ -10,6 +10,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
         Arc,
     },
+    time::{Duration, Instant},
 };
 use tauri::ipc::Channel;
 use tokio::sync::{Mutex, RwLock, Semaphore};
@@ -29,6 +30,8 @@ struct Inner {
     pub child_pids: Mutex<HashMap<Uuid, u32>>,
     pub queue_paused: AtomicBool,
     pub semaphore: RwLock<Arc<Semaphore>>,
+    pub events: Mutex<Option<Channel<TaskEvent>>>,
+    pub last_persist: Mutex<Instant>,
 }
 
 impl AppState {
@@ -51,8 +54,60 @@ impl AppState {
                 child_pids: Mutex::new(HashMap::new()),
                 queue_paused: AtomicBool::new(false),
                 semaphore: RwLock::new(Arc::new(Semaphore::new(max))),
+                events: Mutex::new(None),
+                last_persist: Mutex::new(Instant::now() - Duration::from_secs(10)),
             }),
         })
+    }
+
+    /// 加载上次保存的任务，并把未完成的任务重置为排队状态，返回需要恢复执行的 id。
+    pub async fn restore_tasks(&self) -> Vec<Uuid> {
+        let path = self.inner.app_data_dir.join("config/tasks.json");
+        let saved = load_json::<Vec<TaskRecord>>(&path).unwrap_or_default();
+        let mut resumed = Vec::new();
+        {
+            let mut tasks = self.inner.tasks.lock().await;
+            for mut record in saved {
+                if matches!(
+                    record.public.status,
+                    TaskStatus::Pending
+                        | TaskStatus::Resolving
+                        | TaskStatus::Queued
+                        | TaskStatus::Downloading
+                        | TaskStatus::Postprocessing
+                ) {
+                    record.public.status = TaskStatus::Queued;
+                    record.public.speed = None;
+                    record.public.eta = None;
+                    resumed.push(record.public.id);
+                }
+                tasks.insert(record.public.id, record);
+            }
+        }
+        if !resumed.is_empty() {
+            self.persist_tasks().await;
+        }
+        resumed
+    }
+
+    pub async fn subscribe(&self, channel: Channel<TaskEvent>) {
+        *self.inner.events.lock().await = Some(channel);
+    }
+
+    async fn persist_tasks(&self) {
+        let records: Vec<TaskRecord> = self
+            .inner
+            .tasks
+            .lock()
+            .await
+            .values()
+            .cloned()
+            .collect();
+        *self.inner.last_persist.lock().await = Instant::now();
+        let path = self.inner.app_data_dir.join("config/tasks.json");
+        if let Err(error) = atomic_json(&path, &records) {
+            log::warn!("无法保存下载任务：{error}");
+        }
     }
 
     pub fn app_data_dir(&self) -> &Path {
@@ -94,23 +149,38 @@ impl AppState {
             .lock()
             .await
             .insert(record.public.id, record);
+        self.persist_tasks().await;
     }
     pub async fn broadcast(&self, event: TaskEvent) {
         for channel in self.inner.task_channels.lock().await.values() {
             let _ = channel.send(event.clone());
+        }
+        if let Some(channel) = self.inner.events.lock().await.as_ref() {
+            let _ = channel.send(event);
         }
     }
     pub async fn record(&self, id: Uuid) -> Option<TaskRecord> {
         self.inner.tasks.lock().await.get(&id).cloned()
     }
     pub async fn update_record(&self, record: TaskRecord) {
-        self.inner
-            .tasks
-            .lock()
-            .await
-            .insert(record.public.id, record.clone());
+        let status_changed = {
+            let mut tasks = self.inner.tasks.lock().await;
+            let changed = tasks
+                .get(&record.public.id)
+                .map(|old| old.public.status != record.public.status)
+                .unwrap_or(true);
+            tasks.insert(record.public.id, record.clone());
+            changed
+        };
         if let Some(channel) = self.inner.task_channels.lock().await.get(&record.public.id) {
-            let _ = channel.send(TaskEvent::Snapshot(record.public));
+            let _ = channel.send(TaskEvent::Snapshot(record.public.clone()));
+        }
+        if let Some(channel) = self.inner.events.lock().await.as_ref() {
+            let _ = channel.send(TaskEvent::Snapshot(record.public.clone()));
+        }
+        let should_persist = status_changed || self.inner.last_persist.lock().await.elapsed() >= Duration::from_secs(1);
+        if should_persist {
+            self.persist_tasks().await;
         }
     }
     pub async fn list_tasks(&self) -> Vec<crate::models::DownloadTask> {

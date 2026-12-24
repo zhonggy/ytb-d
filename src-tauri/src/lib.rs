@@ -85,7 +85,11 @@ pub fn run() {
                     }
                 })
                 .build(app)?;
-            app.manage(state);
+            let resumed_ids = tauri::async_runtime::block_on(state.restore_tasks());
+            app.manage(state.clone());
+            tauri::async_runtime::spawn(async move {
+                downloader::resume_tasks(state, resumed_ids).await;
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -95,6 +99,7 @@ pub fn run() {
             commands::fetch_channel,
             commands::enqueue_downloads,
             commands::list_tasks,
+            commands::subscribe_tasks,
             commands::cancel_task,
             commands::retry_task,
             commands::open_task_directory,

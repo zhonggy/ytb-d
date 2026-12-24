@@ -20,6 +20,11 @@ export const api = {
     invoke<VideoInfo[]>("expand_playlist", { request }),
   fetchChannel: (request: ParseRequest) =>
     invoke<VideoInfo[]>("fetch_channel", { request }),
+  subscribeTasks: async (onEvent: (event: TaskEvent) => void) => {
+    const channel = new Channel<TaskEvent>();
+    channel.onmessage = onEvent;
+    await invoke<void>("subscribe_tasks", { onEvent: channel });
+  },
   listTasks: () => invoke<DownloadTask[]>("list_tasks"),
   enqueueDownloads: async (
     request: DownloadRequest,
