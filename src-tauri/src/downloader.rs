@@ -207,43 +207,54 @@ pub async fn cancel(state: &AppState, id: Uuid) -> AppResult<()> {
 }
 
 async fn run_task(state: AppState, id: Uuid) {
-    while state.is_paused() {
+    loop {
+        while state.is_paused() {
+            if is_cancelled(&state, id).await {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
+        let permit_source = state.semaphore().await;
+        let Ok(_permit) = permit_source.acquire_owned().await else {
+            return;
+        };
         if is_cancelled(&state, id).await {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    let permit_source = state.semaphore().await;
-    let Ok(_permit) = permit_source.acquire_owned().await else {
-        return;
-    };
-    if is_cancelled(&state, id).await {
-        return;
-    }
 
-    let Some(mut record) = state.record(id).await else {
-        return;
-    };
-    record.public.status = TaskStatus::Resolving;
-    state.update_record(record.clone()).await;
+        let Some(mut record) = state.record(id).await else {
+            return;
+        };
+        record.public.status = TaskStatus::Resolving;
+        state.update_record(record.clone()).await;
 
-    let result = execute_download(&state, &mut record).await;
-    state.remove_pid(id).await;
-    match result {
-        Ok(()) if !is_cancelled(&state, id).await => {
-            record.public.status = TaskStatus::Completed;
-            record.public.progress = 100.0;
+        let result = execute_download(&state, &mut record).await;
+        state.remove_pid(id).await;
+        if state.is_paused() && !is_cancelled(&state, id).await {
+            record.public.status = TaskStatus::Queued;
             record.public.speed = None;
             record.public.eta = None;
             state.update_record(record).await;
+            drop(_permit);
+            continue;
         }
-        Ok(()) => {}
-        Err(error) if !is_cancelled(&state, id).await => {
-            record.public.status = TaskStatus::Failed;
-            record.public.error = Some(error.to_string());
-            state.update_record(record).await;
+        match result {
+            Ok(()) if !is_cancelled(&state, id).await => {
+                record.public.status = TaskStatus::Completed;
+                record.public.progress = 100.0;
+                record.public.speed = None;
+                record.public.eta = None;
+                state.update_record(record).await;
+            }
+            Ok(()) => {}
+            Err(error) if !is_cancelled(&state, id).await => {
+                record.public.status = TaskStatus::Failed;
+                record.public.error = Some(error.to_string());
+                state.update_record(record).await;
+            }
+            Err(_) => {}
         }
-        Err(_) => {}
+        return;
     }
 }
 
@@ -320,17 +331,49 @@ async fn execute_download(state: &AppState, record: &mut TaskRecord) -> AppResul
     });
 
     let progress = Regex::new(r"download:\s*([0-9.]+)%\|([^|]*)\|([^|]*)").expect("progress regex");
-    let mut reader = BufReader::new(stdout);
-    let mut line_bytes = Vec::new();
-    loop {
-        line_bytes.clear();
-        if reader.read_until(b'\n', &mut line_bytes).await? == 0 {
-            break;
+    let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<Vec<u8>>(32);
+    let reader_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(stdout);
+        let mut line_bytes = Vec::new();
+        loop {
+            line_bytes.clear();
+            match reader.read_until(b'\n', &mut line_bytes).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if line_tx.send(line_bytes.clone()).await.is_err() {
+                        break;
+                    }
+                }
+            }
         }
+    });
+    let mut stderr_task = Some(stderr_task);
+    loop {
+        let line_bytes = tokio::select! {
+            line = line_rx.recv() => match line {
+                Some(line) => line,
+                None => break,
+            },
+            _ = tokio::time::sleep(Duration::from_millis(200)) => {
+                if is_cancelled(state, record.public.id).await || state.is_paused() {
+                    let _ = child.kill().await;
+                    reader_task.abort();
+                    if let Some(task) = stderr_task.take() {
+                        task.abort();
+                    }
+                    return Ok(());
+                }
+                continue;
+            }
+        };
         let line = String::from_utf8_lossy(&line_bytes);
         let line = line.trim_end();
         if is_cancelled(state, record.public.id).await {
             let _ = child.kill().await;
+            reader_task.abort();
+            if let Some(task) = stderr_task.take() {
+                task.abort();
+            }
             return Ok(());
         }
         if let Some(captures) = progress.captures(&line) {
@@ -347,8 +390,12 @@ async fn execute_download(state: &AppState, record: &mut TaskRecord) -> AppResul
                 .map(|name| name.to_string_lossy().into_owned());
         }
     }
+    reader_task.abort();
     let status = child.wait().await?;
-    let stderr = stderr_task.await.unwrap_or_default();
+    let stderr = match stderr_task.take() {
+        Some(task) => task.await.unwrap_or_default(),
+        None => String::new(),
+    };
     if !status.success() {
         return Err(AppError::user(
             "download_failed",

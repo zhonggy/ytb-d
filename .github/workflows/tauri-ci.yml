@@ -56,6 +56,77 @@ jobs:
       - name: Check Rust
         run: cargo check --manifest-path src-tauri/Cargo.toml
 
+  build:
+    name: Build Windows Installers
+    needs: verify
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Restore Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Read app version
+        id: app_version
+        shell: pwsh
+        run: |
+          $config = Get-Content -Raw -LiteralPath "src-tauri/tauri.conf.json" |
+            ConvertFrom-Json
+          "version=$($config.version)" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Lite installer
+        run: npx tauri build --config src-tauri/tauri.lite.conf.json --config src-tauri/tauri.ci-nosign.conf.json
+
+      - name: Collect Lite installer
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist-installers -Force | Out-Null
+          $installer = Get-ChildItem -LiteralPath "src-tauri/target/release/bundle/nsis" -Filter "*.exe" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "未找到 Lite 安装包" }
+          Copy-Item -LiteralPath $installer.FullName -Destination "dist-installers/YouTube_Downloader_${{ steps.app_version.outputs.version }}_Lite_x64-setup.exe" -Force
+
+      - name: Fetch Core tools
+        shell: pwsh
+        run: ./scripts/fetch-tools.ps1
+
+      - name: Build Core installer
+        run: npx tauri build --config src-tauri/tauri.core.conf.json --config src-tauri/tauri.ci-nosign.conf.json
+
+      - name: Collect Core installer
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem -LiteralPath "src-tauri/target/release/bundle/nsis" -Filter "*.exe" |
+            Sort-Object LastWriteTime -Descending | Select-Object -First 1
+          if (-not $installer) { throw "未找到 Core 安装包" }
+          Copy-Item -LiteralPath $installer.FullName -Destination "dist-installers/YouTube_Downloader_${{ steps.app_version.outputs.version }}_Core_x64-setup.exe" -Force
+          Get-ChildItem -LiteralPath dist-installers -File | Format-Table Name, Length
+
+      - name: Upload installers artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: youtube-downloader-windows-x64
+          path: dist-installers/*.exe
+          retention-days: 14
+
   release:
     name: Publish Windows Release
     if: startsWith(github.ref, 'refs/tags/v')
